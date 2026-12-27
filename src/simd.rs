@@ -102,3 +102,158 @@ pub fn distance_scalar(metric: Metric, a: &[f32], b: &[f32]) -> f32 {
         Metric::DotProduct => -dot_product_scalar(a, b),
     }
 }
+
+/// Computes the dot product of two equal-length slices with 8-lane unrolling.
+///
+/// Uses eight independent accumulators so release builds autovectorize cleanly
+/// onto wide SIMD pipelines without `unsafe` intrinsics.
+#[inline]
+pub fn dot_product_unrolled8(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let a = &a[..n];
+    let b = &b[..n];
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut s4 = 0.0_f32;
+    let mut s5 = 0.0_f32;
+    let mut s6 = 0.0_f32;
+    let mut s7 = 0.0_f32;
+
+    let mut ac = a.chunks_exact(8);
+    let mut bc = b.chunks_exact(8);
+    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+        s0 += ax[0] * bx[0];
+        s1 += ax[1] * bx[1];
+        s2 += ax[2] * bx[2];
+        s3 += ax[3] * bx[3];
+        s4 += ax[4] * bx[4];
+        s5 += ax[5] * bx[5];
+        s6 += ax[6] * bx[6];
+        s7 += ax[7] * bx[7];
+    }
+
+    let mut tail = 0.0_f32;
+    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+        tail += x * y;
+    }
+    (((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))) + tail
+}
+
+/// Computes squared Euclidean distance with 8-lane unrolling.
+#[inline]
+pub fn l2_squared_unrolled8(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let a = &a[..n];
+    let b = &b[..n];
+    let mut s0 = 0.0_f32;
+    let mut s1 = 0.0_f32;
+    let mut s2 = 0.0_f32;
+    let mut s3 = 0.0_f32;
+    let mut s4 = 0.0_f32;
+    let mut s5 = 0.0_f32;
+    let mut s6 = 0.0_f32;
+    let mut s7 = 0.0_f32;
+
+    let mut ac = a.chunks_exact(8);
+    let mut bc = b.chunks_exact(8);
+    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+        let d0 = ax[0] - bx[0];
+        let d1 = ax[1] - bx[1];
+        let d2 = ax[2] - bx[2];
+        let d3 = ax[3] - bx[3];
+        let d4 = ax[4] - bx[4];
+        let d5 = ax[5] - bx[5];
+        let d6 = ax[6] - bx[6];
+        let d7 = ax[7] - bx[7];
+        s0 += d0 * d0;
+        s1 += d1 * d1;
+        s2 += d2 * d2;
+        s3 += d3 * d3;
+        s4 += d4 * d4;
+        s5 += d5 * d5;
+        s6 += d6 * d6;
+        s7 += d7 * d7;
+    }
+
+    let mut tail = 0.0_f32;
+    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+        let d = x - y;
+        tail += d * d;
+    }
+    (((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))) + tail
+}
+
+/// Computes cosine distance for unit vectors using the 8-lane dot-product kernel.
+#[inline]
+pub fn cosine_distance_unit_unrolled8(a: &[f32], b: &[f32]) -> f32 {
+    let sim = dot_product_unrolled8(a, b).clamp(-1.0, 1.0);
+    1.0 - sim
+}
+
+/// Returns the identifier of the active compile-time distance kernel family.
+#[inline]
+pub const fn active_kernel_name() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "aarch64-unrolled8"
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        "x86_64-unrolled8"
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        "scalar-unrolled4"
+    }
+}
+
+/// Dispatched dot-product kernel selecting safe 8-lane unrolling on 64-bit targets.
+#[inline]
+pub fn dot_product(a: &[f32], b: &[f32]) -> f32 {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        dot_product_unrolled8(a, b)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        dot_product_scalar(a, b)
+    }
+}
+
+/// Dispatched squared Euclidean distance kernel.
+#[inline]
+pub fn l2_squared(a: &[f32], b: &[f32]) -> f32 {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        l2_squared_unrolled8(a, b)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        l2_squared_scalar(a, b)
+    }
+}
+
+/// Dispatched cosine distance kernel for pre-normalized unit vectors.
+#[inline]
+pub fn cosine_distance_unit(a: &[f32], b: &[f32]) -> f32 {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        cosine_distance_unit_unrolled8(a, b)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        cosine_distance_unit_scalar(a, b)
+    }
+}
+
+/// Dispatched metric evaluation assuming cosine vectors are pre-normalized.
+#[inline]
+pub fn distance(metric: Metric, a: &[f32], b: &[f32]) -> f32 {
+    match metric {
+        Metric::Cosine => cosine_distance_unit(a, b),
+        Metric::L2Squared => l2_squared(a, b),
+        Metric::DotProduct => -dot_product(a, b),
+    }
+}
