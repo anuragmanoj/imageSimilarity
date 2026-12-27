@@ -215,3 +215,113 @@ pub fn normalize_vector(vector: &[f32], expected_dim: usize) -> Result<Vec<f32>,
     }
     Ok(out)
 }
+
+/// Configuration parameters governing HNSW graph construction and search recall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HnswConfig {
+    /// Maximum bidirectional neighbors per node on layers `>= 1` (`>= 2`).
+    pub m: usize,
+    /// Maximum bidirectional neighbors per node on base layer `0` (`2 * m`).
+    pub m_max0: usize,
+    /// Candidate beam width during index insertion (`>= m`).
+    pub ef_construction: usize,
+    /// Default candidate beam width during search (`>= 1`).
+    pub ef_search: usize,
+    /// Level generation multiplier `1.0 / ln(m)`.
+    pub ml: f64,
+    /// Deterministic seed for level sampling.
+    pub seed: u64,
+}
+
+impl HnswConfig {
+    /// Builds a validated configuration with `m_max0 = 2 * m` and `ml = 1 / ln(m)`.
+    pub fn new(m: usize, ef_construction: usize, ef_search: usize, seed: u64) -> Result<Self, Error> {
+        if m < 2 {
+            return Err(Error::InvalidConfig("m must be at least 2"));
+        }
+        let m_max0 = m
+            .checked_mul(2)
+            .ok_or(Error::InvalidConfig("m_max0 overflowed usize"))?;
+        if ef_construction < m {
+            return Err(Error::InvalidConfig("ef_construction must be >= m"));
+        }
+        if ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        let ml = 1.0_f64 / (m as f64).ln();
+        if !ml.is_finite() || ml <= 0.0 {
+            return Err(Error::InvalidConfig("ml must be positive and finite"));
+        }
+        Ok(Self {
+            m,
+            m_max0,
+            ef_construction,
+            ef_search,
+            ml,
+            seed,
+        })
+    }
+
+    /// Re-validates all fields of a configuration value.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.m < 2 {
+            return Err(Error::InvalidConfig("m must be at least 2"));
+        }
+        if self.m_max0 < self.m {
+            return Err(Error::InvalidConfig("m_max0 must be >= m"));
+        }
+        if self.ef_construction < self.m {
+            return Err(Error::InvalidConfig("ef_construction must be >= m"));
+        }
+        if self.ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        if !self.ml.is_finite() || self.ml <= 0.0 {
+            return Err(Error::InvalidConfig("ml must be positive and finite"));
+        }
+        Ok(())
+    }
+
+    /// Returns a copy with an updated runtime `ef_search` beam width.
+    pub fn with_ef_search(&self, ef_search: usize) -> Result<Self, Error> {
+        if ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        let mut next = *self;
+        next.ef_search = ef_search;
+        Ok(next)
+    }
+}
+
+impl Default for HnswConfig {
+    fn default() -> Self {
+        let m = 16;
+        Self {
+            m,
+            m_max0: m * 2,
+            ef_construction: 100,
+            ef_search: 64,
+            ml: 1.0_f64 / (m as f64).ln(),
+            seed: 42,
+        }
+    }
+}
+
+/// Ranked nearest-neighbor hit ordered by ascending distance score, then ascending ID.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchResult {
+    /// Identifier of the matching embedding.
+    pub id: EmbeddingId,
+    /// Metric distance score (lower is closer).
+    pub score: f32,
+}
+
+impl SearchResult {
+    /// Total ordering comparator: `score` ascending (`total_cmp`), then `id` ascending.
+    #[inline]
+    pub fn cmp_deterministic(&self, other: &Self) -> std::cmp::Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
