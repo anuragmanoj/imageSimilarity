@@ -50,7 +50,10 @@ mod tests {
 
     #[test]
     fn normalize_vector_guards_zero_and_normalizes_unit() {
-        assert_eq!(normalize_vector(&[0.0, 0.0, 0.0], 3), Err(Error::ZeroNormVector));
+        assert_eq!(
+            normalize_vector(&[0.0, 0.0, 0.0], 3),
+            Err(Error::ZeroNormVector)
+        );
         let large = normalize_vector(&[1e30, 1e30], 2).unwrap();
         let norm_sq: f64 = large.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
         assert!((norm_sq - 1.0).abs() < 1e-6, "norm_sq={norm_sq}");

@@ -235,7 +235,12 @@ pub struct HnswConfig {
 
 impl HnswConfig {
     /// Builds a validated configuration with `m_max0 = 2 * m` and `ml = 1 / ln(m)`.
-    pub fn new(m: usize, ef_construction: usize, ef_search: usize, seed: u64) -> Result<Self, Error> {
+    pub fn new(
+        m: usize,
+        ef_construction: usize,
+        ef_search: usize,
+        seed: u64,
+    ) -> Result<Self, Error> {
         if m < 2 {
             return Err(Error::InvalidConfig("m must be at least 2"));
         }
