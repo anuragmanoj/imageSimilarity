@@ -4,7 +4,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::rng::SplitMix64;
-use crate::simd::distance_scalar;
+use crate::simd::distance;
 use crate::types::{
     normalize_vector, validate_vector, EmbeddingId, Error, HnswConfig, Metric, SearchResult,
 };
@@ -173,12 +173,12 @@ impl HnswIndex {
 
     #[inline]
     fn distance_vec(&self, query: &[f32], node: usize) -> f32 {
-        distance_scalar(self.metric, query, self.vector_at(node))
+        distance(self.metric, query, self.vector_at(node))
     }
 
     #[inline]
     fn distance_nodes(&self, a: usize, b: usize) -> f32 {
-        distance_scalar(self.metric, self.vector_at(a), self.vector_at(b))
+        distance(self.metric, self.vector_at(a), self.vector_at(b))
     }
 
     fn prepare_vector(&self, vector: &[f32]) -> Result<Option<Vec<f32>>, Error> {
@@ -434,6 +434,91 @@ impl HnswIndex {
         let normalized = self.prepare_vector(query)?;
         let q = normalized.as_deref().unwrap_or(query);
 
+        self.search_core(q, k, ef_search)
+    }
+
+    /// Computes exact brute-force nearest neighbors over all stored vectors.
+    pub fn exact_search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
+        let normalized = self.prepare_vector(query)?;
+        let q = normalized.as_deref().unwrap_or(query);
+        if self.is_empty() || k == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut all: Vec<SearchResult> = (0..self.ids.len())
+            .map(|node| SearchResult {
+                id: self.ids[node],
+                score: self.distance_vec(q, node),
+            })
+            .collect();
+        all.sort_by(SearchResult::cmp_deterministic);
+        all.truncate(k.min(self.ids.len()));
+        Ok(all)
+    }
+}
+
+/// Runtime query policy overriding index defaults without rebuilding the graph.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchPolicy {
+    /// Optional beam width override; falls back to `config.ef_search` when `None`.
+    pub ef_search: Option<usize>,
+}
+
+impl HnswIndex {
+    /// Updates the default runtime `ef_search` beam width without mutating graph topology.
+    pub fn set_ef_search(&mut self, ef_search: usize) -> Result<(), Error> {
+        self.config = self.config.with_ef_search(ef_search)?;
+        Ok(())
+    }
+
+    /// Searches using a runtime `SearchPolicy`.
+    pub fn search_with_policy(
+        &self,
+        query: &[f32],
+        k: usize,
+        policy: SearchPolicy,
+    ) -> Result<Vec<SearchResult>, Error> {
+        let ef = policy.ef_search.unwrap_or(self.config.ef_search);
+        self.search_with_ef(query, k, ef)
+    }
+
+    /// Pre-normalized cosine fast path avoiding query buffer allocation.
+    ///
+    /// Rejects non-cosine indices, non-unit queries (`|norm_sq - 1.0| > 1e-3`), and invalid inputs.
+    pub fn search_unit(
+        &self,
+        unit_query: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<Vec<SearchResult>, Error> {
+        if self.metric != Metric::Cosine {
+            return Err(Error::InvalidConfig(
+                "search_unit is only supported for cosine metric",
+            ));
+        }
+        if ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        validate_vector(unit_query, self.dim)?;
+        let norm_sq: f64 = unit_query
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum();
+        if norm_sq == 0.0 || !norm_sq.is_finite() {
+            return Err(Error::ZeroNormVector);
+        }
+        if (norm_sq - 1.0).abs() > 1e-3 {
+            return Err(Error::InvalidConfig("query vector must be unit normalized"));
+        }
+        self.search_core(unit_query, k, ef_search)
+    }
+
+    fn search_core(
+        &self,
+        q: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<Vec<SearchResult>, Error> {
         let Some(ep) = self.entry_point else {
             return Ok(Vec::new());
         };
@@ -460,24 +545,5 @@ impl HnswIndex {
         out.sort_by(SearchResult::cmp_deterministic);
         out.truncate(k.min(self.ids.len()));
         Ok(out)
-    }
-
-    /// Computes exact brute-force nearest neighbors over all stored vectors.
-    pub fn exact_search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
-        let normalized = self.prepare_vector(query)?;
-        let q = normalized.as_deref().unwrap_or(query);
-        if self.is_empty() || k == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut all: Vec<SearchResult> = (0..self.ids.len())
-            .map(|node| SearchResult {
-                id: self.ids[node],
-                score: self.distance_vec(q, node),
-            })
-            .collect();
-        all.sort_by(SearchResult::cmp_deterministic);
-        all.truncate(k.min(self.ids.len()));
-        Ok(all)
     }
 }
