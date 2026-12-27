@@ -397,8 +397,15 @@ impl HnswIndex {
             }
             if !retained_incoming {
                 if let Some(nb) = first_chosen {
-                    if let Some(last) = self.neighbors[nb][lc].last_mut() {
-                        *last = new_node;
+                    let shared_pos = self.neighbors[nb][lc]
+                        .iter()
+                        .rposition(|cand| self.neighbors[new_node][lc].contains(cand));
+                    if let Some(pos) = shared_pos {
+                        // Redirect nb -> victim to nb -> new_node -> victim so reachability is preserved.
+                        self.neighbors[nb][lc][pos] = new_node;
+                    } else if !self.neighbors[nb][lc].contains(&new_node) {
+                        // No shared victim exists: retain a bridge edge rather than orphaning an existing node.
+                        self.neighbors[nb][lc].push(new_node);
                     }
                 }
             }

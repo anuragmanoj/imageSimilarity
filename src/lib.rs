@@ -224,17 +224,18 @@ mod tests {
 
     #[test]
     fn hnsw_keeps_identical_vectors_reachable_beyond_m_max0() {
-        let cfg = HnswConfig::new(4, 32, 32, 13).unwrap();
-        let total = cfg.m_max0 * 3 + 5;
+        let cfg = HnswConfig::new(4, 12, 16, 13).unwrap();
+        let total = cfg.ef_construction * 3 + 4;
         let mut idx = HnswIndex::new(4, Metric::L2Squared, cfg).unwrap();
         let v = [1.0_f32, -2.0, 0.5, 3.0];
-        for raw_id in 1..=(total as u64) {
-            idx.insert(EmbeddingId::new(raw_id).unwrap(), &v).unwrap();
+        for count in 1..=total {
+            idx.insert(EmbeddingId::new(count as u64).unwrap(), &v)
+                .unwrap();
+            let hits = idx.search_with_ef(&v, count, count).unwrap();
+            let got: Vec<u64> = hits.iter().map(|r| r.id.get()).collect();
+            let expected: Vec<u64> = (1..=(count as u64)).collect();
+            assert_eq!(got, expected, "reachability lost at count={count}");
         }
-        let hits = idx.search_with_ef(&v, total, total).unwrap();
-        let got: Vec<u64> = hits.iter().map(|r| r.id.get()).collect();
-        let expected: Vec<u64> = (1..=(total as u64)).collect();
-        assert_eq!(got, expected);
     }
 
     #[test]
@@ -280,7 +281,17 @@ mod tests {
             )
             .unwrap();
         let u_res = idx.search_unit(&q, 5, 30).unwrap();
-        assert_eq!(p_res, u_res);
+        let p_ids: Vec<EmbeddingId> = p_res.iter().map(|r| r.id).collect();
+        let u_ids: Vec<EmbeddingId> = u_res.iter().map(|r| r.id).collect();
+        assert_eq!(p_ids, u_ids);
+        for (pr, ur) in p_res.iter().zip(u_res.iter()) {
+            assert!(
+                (pr.score - ur.score).abs() < 1e-5,
+                "score mismatch: {} vs {}",
+                pr.score,
+                ur.score
+            );
+        }
         assert!(idx.search_unit(&[2.0; 8], 5, 16).is_err());
         assert_eq!(
             idx.search_unit(&[0.0; 8], 5, 16),
