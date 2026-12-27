@@ -2,6 +2,7 @@
 //! Zero-dependency HNSW approximate nearest-neighbor search engine for image embeddings.
 
 pub mod hnsw;
+pub mod json_io;
 pub mod rng;
 pub mod simd;
 pub mod types;
