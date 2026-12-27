@@ -93,6 +93,7 @@ pub struct HnswIndex {
     entry_point: Option<usize>,
     max_level: usize,
     insert_visited: Visited,
+    layer0_in_deg: Vec<usize>,
 }
 
 impl HnswIndex {
@@ -114,6 +115,7 @@ impl HnswIndex {
             entry_point: None,
             max_level: 0,
             insert_visited: Visited::new(0),
+            layer0_in_deg: Vec::new(),
         })
     }
 
@@ -334,6 +336,7 @@ impl HnswIndex {
         self.ids.push(id);
         self.id_to_idx.insert(id, new_node);
         self.neighbors.push(vec![Vec::new(); level + 1]);
+        self.layer0_in_deg.push(0);
 
         let Some(ep) = self.entry_point else {
             self.entry_point = Some(new_node);
@@ -365,6 +368,11 @@ impl HnswIndex {
                 self.config.m
             };
             let chosen = self.select_neighbors_heuristic(&candidates, m_max, Some(new_node));
+            if lc == 0 {
+                for &dst in &chosen {
+                    self.layer0_in_deg[dst] += 1;
+                }
+            }
             self.neighbors[new_node][lc] = chosen.clone();
 
             let mut retained_incoming = false;
@@ -373,20 +381,38 @@ impl HnswIndex {
                 if first_chosen.is_none() {
                     first_chosen = Some(nb);
                 }
-                let needs_prune = {
+                let (added, needs_prune) = {
                     let nb_list = &mut self.neighbors[nb][lc];
-                    if !nb_list.contains(&new_node) {
+                    let added = if !nb_list.contains(&new_node) {
                         nb_list.push(new_node);
-                    }
-                    nb_list.len() > m_max
+                        true
+                    } else {
+                        false
+                    };
+                    (added, nb_list.len() > m_max)
                 };
+                if added && lc == 0 {
+                    self.layer0_in_deg[new_node] += 1;
+                }
                 if needs_prune {
                     let snapshot = self.neighbors[nb][lc].clone();
                     let scored: Vec<(f32, usize)> = snapshot
                         .iter()
                         .map(|&other| (self.distance_nodes(nb, other), other))
                         .collect();
-                    let pruned = self.select_neighbors_heuristic(&scored, m_max, Some(nb));
+                    let mut pruned = self.select_neighbors_heuristic(&scored, m_max, Some(nb));
+                    if lc == 0 {
+                        // Preserve any edge that is a node's sole incoming layer-0 link.
+                        for &other in &snapshot {
+                            if !pruned.contains(&other) {
+                                if self.layer0_in_deg[other] <= 1 {
+                                    pruned.push(other);
+                                } else {
+                                    self.layer0_in_deg[other] -= 1;
+                                }
+                            }
+                        }
+                    }
                     if pruned.contains(&new_node) {
                         retained_incoming = true;
                     }
@@ -397,15 +423,11 @@ impl HnswIndex {
             }
             if !retained_incoming {
                 if let Some(nb) = first_chosen {
-                    let shared_pos = self.neighbors[nb][lc]
-                        .iter()
-                        .rposition(|cand| self.neighbors[new_node][lc].contains(cand));
-                    if let Some(pos) = shared_pos {
-                        // Redirect nb -> victim to nb -> new_node -> victim so reachability is preserved.
-                        self.neighbors[nb][lc][pos] = new_node;
-                    } else if !self.neighbors[nb][lc].contains(&new_node) {
-                        // No shared victim exists: retain a bridge edge rather than orphaning an existing node.
+                    if !self.neighbors[nb][lc].contains(&new_node) {
                         self.neighbors[nb][lc].push(new_node);
+                        if lc == 0 {
+                            self.layer0_in_deg[new_node] += 1;
+                        }
                     }
                 }
             }
