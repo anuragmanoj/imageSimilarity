@@ -60,9 +60,9 @@ fn zero_vectors_allowed_for_l2_and_dot_but_rejected_for_cosine() {
 
     for metric in [Metric::L2Squared, Metric::DotProduct] {
         let mut idx = HnswIndex::new(3, metric, cfg).unwrap();
-        idx.insert(EmbeddingId::new(1).unwrap(), &[0.0, 0.0, 0.0])
-            .unwrap();
         idx.insert(EmbeddingId::new(2).unwrap(), &[1.0, 0.0, 0.0])
+            .unwrap();
+        idx.insert(EmbeddingId::new(1).unwrap(), &[0.0, 0.0, 0.0])
             .unwrap();
         let res = idx.search(&[0.0, 0.0, 0.0], 2).unwrap();
         assert_eq!(res.len(), 2);

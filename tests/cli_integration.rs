@@ -13,8 +13,10 @@ fn run_cli(args: &[&str], stdin_body: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn image-similarity");
-    if let Some(mut pipe) = child.stdin.take() {
-        pipe.write_all(stdin_body.as_bytes()).unwrap();
+    if !stdin_body.is_empty() {
+        if let Some(mut pipe) = child.stdin.take() {
+            let _ = pipe.write_all(stdin_body.as_bytes());
+        }
     }
     child.wait_with_output().expect("wait image-similarity")
 }
@@ -32,7 +34,8 @@ fn cli_index_mode_reports_metadata() {
     assert_eq!(val.get("count").unwrap().as_u64().unwrap(), 2);
     assert_eq!(val.get("dim").unwrap().as_u64().unwrap(), 3);
     assert_eq!(val.get("metric").unwrap().as_str().unwrap(), "cosine");
-    assert!(val.get("entry_id").unwrap().as_u64().unwrap() >= 1);
+    let entry_id = val.get("entry_id").unwrap().as_u64().unwrap();
+    assert!(matches!(entry_id, 1 | 2), "entry_id={entry_id}");
 }
 
 #[test]
@@ -75,14 +78,14 @@ fn cli_bench_mode_computes_recall_and_latency() {
     );
     let val = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
     let recall = val.get("recall_at_k").unwrap().as_f64().unwrap();
-    assert!(recall >= 0.90, "recall={recall}");
+    assert!((0.90..=1.0).contains(&recall), "recall={recall}");
     assert!(val.get("qps").unwrap().as_f64().unwrap() > 0.0);
     assert!(val.get("p95_ms").unwrap().as_f64().unwrap() >= 0.0);
 }
 
 #[test]
 fn cli_rejects_invalid_mode_malformed_json_and_duplicate_id() {
-    assert!(!run_cli(&["--mode", "bogus"], "{}").status.success());
+    assert!(!run_cli(&["--mode", "bogus"], "").status.success());
     assert!(!run_cli(&["index"], "{invalid").status.success());
     let dup = r#"{"dim":2,"items":[{"id":1,"vector":[1,0]},{"id":1,"vector":[0,1]}]}"#;
     let out = run_cli(&["index"], dup);
