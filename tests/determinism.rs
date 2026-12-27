@@ -102,3 +102,82 @@ fn duplicate_id_and_invalid_insert_leave_graph_unchanged() {
     assert_eq!(idx.len(), 2);
     assert_eq!(before, after);
 }
+
+#[test]
+fn kernel_parity_holds_across_dimensions_1_to_1536() {
+    let mut rng = SplitMix64::new(314159);
+    let dims = [
+        1usize, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 128, 255, 384, 512, 768, 1024,
+        1535, 1536,
+    ];
+    for dim in dims {
+        let a = unit_vector(&mut rng, dim);
+        let b = unit_vector(&mut rng, dim);
+        let dot_err = (dot_product_scalar(&a, &b) - dot_product_unrolled8(&a, &b)).abs();
+        let l2_err = (l2_squared_scalar(&a, &b) - l2_squared_unrolled8(&a, &b)).abs();
+        let cos_err =
+            (cosine_distance_unit_scalar(&a, &b) - cosine_distance_unit_unrolled8(&a, &b)).abs();
+        assert!(dot_err < 1e-5, "dim={dim} dot_err={dot_err}");
+        assert!(l2_err < 1e-5, "dim={dim} l2_err={l2_err}");
+        assert!(cos_err < 1e-5, "dim={dim} cos_err={cos_err}");
+    }
+}
+
+#[test]
+fn identical_seed_produces_identical_results_across_metrics() {
+    for metric in [Metric::Cosine, Metric::L2Squared, Metric::DotProduct] {
+        let dim = 64;
+        let cfg = HnswConfig::new(12, 64, 48, 2026).unwrap();
+        let mut idx_a = HnswIndex::new(dim, metric, cfg).unwrap();
+        let mut idx_b = HnswIndex::new(dim, metric, cfg).unwrap();
+
+        let mut data_rng = SplitMix64::new(999);
+        for raw_id in 1..=120_u64 {
+            let v = unit_vector(&mut data_rng, dim);
+            let id = EmbeddingId::new(raw_id).unwrap();
+            idx_a.insert(id, &v).unwrap();
+            idx_b.insert(id, &v).unwrap();
+        }
+        assert_eq!(idx_a.max_level(), idx_b.max_level());
+        assert_eq!(idx_a.entry_id(), idx_b.entry_id());
+
+        for _ in 0..15 {
+            let q = unit_vector(&mut data_rng, dim);
+            assert_eq!(idx_a.search(&q, 10).unwrap(), idx_b.search(&q, 10).unwrap());
+        }
+    }
+}
+
+#[test]
+fn dot_product_ranks_higher_inner_product_first() {
+    let cfg = HnswConfig::new(4, 16, 16, 7).unwrap();
+    let mut idx = HnswIndex::new(3, Metric::DotProduct, cfg).unwrap();
+    idx.insert(EmbeddingId::new(1).unwrap(), &[1.0, 0.0, 0.0])
+        .unwrap();
+    idx.insert(EmbeddingId::new(2).unwrap(), &[3.0, 0.0, 0.0])
+        .unwrap();
+    idx.insert(EmbeddingId::new(3).unwrap(), &[-2.0, 0.0, 0.0])
+        .unwrap();
+
+    let hits = idx.search(&[2.0, 0.0, 0.0], 3).unwrap();
+    let ids: Vec<u64> = hits.iter().map(|r| r.id.get()).collect();
+    assert_eq!(ids, vec![2, 1, 3]);
+    assert!((hits[0].score - (-6.0)).abs() < 1e-5);
+}
+
+#[test]
+fn high_dimension_1536_index_and_query_succeed() {
+    let dim = 1536;
+    let cfg = HnswConfig::new(8, 32, 32, 123).unwrap();
+    let mut idx = HnswIndex::new(dim, Metric::Cosine, cfg).unwrap();
+    let mut rng = SplitMix64::new(456);
+    for id in 1..=25_u64 {
+        let v = unit_vector(&mut rng, dim);
+        idx.insert(EmbeddingId::new(id).unwrap(), &v).unwrap();
+    }
+    let q = unit_vector(&mut rng, dim);
+    let approx = idx.search(&q, 5).unwrap();
+    let exact = idx.exact_search(&q, 5).unwrap();
+    assert_eq!(approx.len(), 5);
+    assert_eq!(approx[0].id, exact[0].id);
+}
