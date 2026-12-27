@@ -92,6 +92,7 @@ pub struct HnswIndex {
     neighbors: Vec<Vec<Vec<usize>>>,
     entry_point: Option<usize>,
     max_level: usize,
+    insert_visited: Visited,
 }
 
 impl HnswIndex {
@@ -112,6 +113,7 @@ impl HnswIndex {
             neighbors: Vec::new(),
             entry_point: None,
             max_level: 0,
+            insert_visited: Visited::new(0),
         })
     }
 
@@ -261,16 +263,32 @@ impl HnswIndex {
 
 impl HnswIndex {
     /// Algorithm 4 diversity-preserving neighbor selection with pruned-edge backfill.
+    ///
+    /// When `anchor` is supplied during reverse-edge pruning, equal-distance ties favor
+    /// nodes closest in insertion order so runs of identical vectors stay connected.
     fn select_neighbors_heuristic(
         &self,
         candidates: &[(f32, usize)],
         max_conn: usize,
+        anchor: Option<usize>,
     ) -> Vec<usize> {
         if max_conn == 0 || candidates.is_empty() {
             return Vec::new();
         }
         let mut sorted: Vec<(f32, usize)> = candidates.to_vec();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sorted.sort_by(|a, b| {
+            let ord = a.0.total_cmp(&b.0);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            if let Some(base) = anchor {
+                a.1.abs_diff(base)
+                    .cmp(&b.1.abs_diff(base))
+                    .then_with(|| a.1.cmp(&b.1))
+            } else {
+                a.1.cmp(&b.1)
+            }
+        });
         sorted.dedup_by_key(|item| item.1);
 
         let mut selected: Vec<(f32, usize)> = Vec::with_capacity(max_conn.min(sorted.len()));
@@ -331,7 +349,7 @@ impl HnswIndex {
             }
         }
 
-        let mut visited = Visited::new(self.ids.len());
+        let mut visited = std::mem::replace(&mut self.insert_visited, Visited::new(0));
         let top_connect = level.min(self.max_level);
         for lc in (0..=top_connect).rev() {
             let candidates = self.search_layer(
@@ -346,10 +364,15 @@ impl HnswIndex {
             } else {
                 self.config.m
             };
-            let chosen = self.select_neighbors_heuristic(&candidates, m_max);
+            let chosen = self.select_neighbors_heuristic(&candidates, m_max, None);
             self.neighbors[new_node][lc] = chosen.clone();
 
+            let mut retained_incoming = false;
+            let mut first_chosen = None;
             for nb in chosen {
+                if first_chosen.is_none() {
+                    first_chosen = Some(nb);
+                }
                 let needs_prune = {
                     let nb_list = &mut self.neighbors[nb][lc];
                     if !nb_list.contains(&new_node) {
@@ -363,8 +386,20 @@ impl HnswIndex {
                         .iter()
                         .map(|&other| (self.distance_nodes(nb, other), other))
                         .collect();
-                    let pruned = self.select_neighbors_heuristic(&scored, m_max);
+                    let pruned = self.select_neighbors_heuristic(&scored, m_max, Some(nb));
+                    if pruned.contains(&new_node) {
+                        retained_incoming = true;
+                    }
                     self.neighbors[nb][lc] = pruned;
+                } else {
+                    retained_incoming = true;
+                }
+            }
+            if !retained_incoming {
+                if let Some(nb) = first_chosen {
+                    if let Some(last) = self.neighbors[nb][lc].last_mut() {
+                        *last = new_node;
+                    }
                 }
             }
 
@@ -372,6 +407,7 @@ impl HnswIndex {
                 curr_ep = closest;
             }
         }
+        self.insert_visited = visited;
 
         if level > self.max_level {
             self.max_level = level;
