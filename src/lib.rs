@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 //! Zero-dependency HNSW approximate nearest-neighbor search engine for image embeddings.
 
+pub mod hnsw;
 pub mod rng;
+pub mod simd;
 pub mod types;
 
+pub use hnsw::HnswIndex;
 pub use rng::{SplitMix64, MAX_LEVEL};
 pub use types::{
     normalize_vector, validate_vector, EmbeddingId, Error, HnswConfig, Metric, SearchResult,
@@ -131,5 +134,91 @@ mod tests {
         assert!(hi > 0.0 && hi < 1.0, "hi={hi}");
         assert_eq!(SplitMix64::level_from_unit(0.2, f64::MAX), MAX_LEVEL);
         assert_eq!(SplitMix64::level_from_unit(0.5, f64::NAN), 0);
+    }
+
+    fn make_unit_vec(rng: &mut SplitMix64, dim: usize) -> Vec<f32> {
+        let mut v = Vec::with_capacity(dim);
+        for _ in 0..dim {
+            v.push((rng.next_f64_open01() as f32) * 2.0 - 1.0);
+        }
+        normalize_vector(&v, dim).unwrap()
+    }
+
+    #[test]
+    fn scalar_distance_kernels_match_definitions() {
+        let a = [1.0_f32, 2.0, 3.0, 4.0, 5.0];
+        let b = [2.0_f32, -1.0, 0.5, 4.0, 1.0];
+        let dot = simd::dot_product_scalar(&a, &b);
+        assert!((dot - 22.5).abs() < 1e-5, "dot={dot}");
+        let l2 = simd::l2_squared_scalar(&a, &b);
+        assert!((l2 - 32.25).abs() < 1e-5, "l2={l2}");
+        let cos = simd::cosine_distance_scalar(&a, &a);
+        assert!(cos.abs() < 1e-6, "cos={cos}");
+        assert!(simd::cosine_distance_scalar(&[0.0, 0.0], &[1.0, 0.0]).is_nan());
+    }
+
+    #[test]
+    fn hnsw_rejects_invalid_and_duplicate_inputs_without_mutating() {
+        let cfg = HnswConfig::new(8, 32, 32, 11).unwrap();
+        let mut idx = HnswIndex::new(3, Metric::Cosine, cfg).unwrap();
+        let id1 = EmbeddingId::new(1).unwrap();
+        let id2 = EmbeddingId::new(2).unwrap();
+        assert_eq!(
+            idx.insert(id1, &[1.0, 2.0]),
+            Err(Error::DimMismatch {
+                expected: 3,
+                actual: 2
+            })
+        );
+        assert_eq!(
+            idx.insert(id1, &[0.0, 0.0, 0.0]),
+            Err(Error::ZeroNormVector)
+        );
+        assert_eq!(
+            idx.insert(id1, &[1.0, f32::NAN, 0.0]),
+            Err(Error::NonFiniteVector { index: 1 })
+        );
+        assert!(idx.is_empty());
+
+        idx.insert(id1, &[1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(
+            idx.insert(id1, &[0.0, 1.0, 0.0]),
+            Err(Error::DuplicateId(id1))
+        );
+        assert_eq!(idx.len(), 1);
+        idx.insert(id2, &[0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(idx.len(), 2);
+    }
+
+    #[test]
+    fn hnsw_recall_sanity_cosine_and_l2() {
+        for metric in [Metric::Cosine, Metric::L2Squared] {
+            let dim = 32;
+            let cfg = HnswConfig::new(16, 100, 64, 7).unwrap();
+            let mut idx = HnswIndex::new(dim, metric, cfg).unwrap();
+            let mut rng = SplitMix64::new(99);
+            for raw_id in 1..=300_u64 {
+                let v = make_unit_vec(&mut rng, dim);
+                idx.insert(EmbeddingId::new(raw_id).unwrap(), &v).unwrap();
+            }
+
+            let mut hits = 0usize;
+            let queries = 25usize;
+            let k = 10usize;
+            for _ in 0..queries {
+                let q = make_unit_vec(&mut rng, dim);
+                let approx = idx.search(&q, k).unwrap();
+                let exact = idx.exact_search(&q, k).unwrap();
+                let truth: std::collections::HashSet<EmbeddingId> =
+                    exact.iter().map(|r| r.id).collect();
+                hits += approx.iter().filter(|r| truth.contains(&r.id)).count();
+            }
+            let recall = hits as f64 / (queries * k) as f64;
+            assert!(
+                recall >= 0.90,
+                "expected recall >= 0.90 for {:?}, got {recall}",
+                metric
+            );
+        }
     }
 }
