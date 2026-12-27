@@ -32,7 +32,7 @@ pub enum Error {
 }
 
 impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<"_">) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroDimension => write!(f, "vector dimension must be greater than zero"),
             Self::DimMismatch { expected, actual } => {
@@ -73,7 +73,7 @@ impl EmbeddingId {
 }
 
 impl fmt::Display for EmbeddingId {
-    fn fmt(&self, f: &mut fmt::Formatter<"_">) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
