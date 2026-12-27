@@ -15,26 +15,26 @@
     "min_recall": 0.9
   },
   "python_baseline": {
-    "total_query_ms": 3399.9214579816908,
-    "qps": 58.824888301604126,
-    "p50_ms": 16.884749988093972,
-    "p95_ms": 17.6657079719007,
-    "p99_ms": 18.65808299044147
+    "total_query_ms": 3433.45266696997,
+    "qps": 58.25040255367798,
+    "p50_ms": 17.007875023409724,
+    "p95_ms": 18.43162503791973,
+    "p99_ms": 19.98791698133573
   },
   "rust_hnsw": {
     "kernel": "aarch64-unrolled8",
-    "build_ms": 2045.177417,
-    "total_query_ms": 27.424375,
-    "qps": 7292.782424394357,
-    "p50_ms": 0.135083,
-    "p95_ms": 0.153667,
-    "p99_ms": 0.171834,
+    "build_ms": 2069.120375,
+    "total_query_ms": 27.153375,
+    "qps": 7365.5668954595885,
+    "p50_ms": 0.134666,
+    "p95_ms": 0.14683400000000002,
+    "p99_ms": 0.157167,
     "recall_at_k": 0.939,
-    "exact_total_query_ms": 32.430625,
-    "exact_qps": 6167.010349014243,
-    "subprocess_wall_ms": 2568.962167017162
+    "exact_total_query_ms": 31.951124999999998,
+    "exact_qps": 6259.5605006083515,
+    "subprocess_wall_ms": 2615.0305419578217
   },
   "recall_vs_python": 0.939,
-  "speedup_rust_hnsw_vs_python": 123.97443726545055,
-  "speedup_rust_exact_vs_python": 104.8367540860434
+  "speedup_rust_hnsw_vs_python": 126.44662650480723,
+  "speedup_rust_exact_vs_python": 107.45952347436813
 }
