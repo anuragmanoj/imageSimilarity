@@ -1,0 +1,40 @@
+{
+  "parameters": {
+    "dim": 512,
+    "n": 2000,
+    "queries": 200,
+    "k": 10,
+    "metric": "cosine",
+    "m": 16,
+    "ef_construction": 120,
+    "ef_search": 96,
+    "seed": 42,
+    "data_seed": 1234,
+    "clusters": 40,
+    "noise_scale": 0.35,
+    "min_recall": 0.9
+  },
+  "python_baseline": {
+    "total_query_ms": 3433.45266696997,
+    "qps": 58.25040255367798,
+    "p50_ms": 17.007875023409724,
+    "p95_ms": 18.43162503791973,
+    "p99_ms": 19.98791698133573
+  },
+  "rust_hnsw": {
+    "kernel": "aarch64-unrolled8",
+    "build_ms": 2069.120375,
+    "total_query_ms": 27.153375,
+    "qps": 7365.5668954595885,
+    "p50_ms": 0.134666,
+    "p95_ms": 0.14683400000000002,
+    "p99_ms": 0.157167,
+    "recall_at_k": 0.939,
+    "exact_total_query_ms": 31.951124999999998,
+    "exact_qps": 6259.5605006083515,
+    "subprocess_wall_ms": 2615.0305419578217
+  },
+  "recall_vs_python": 0.939,
+  "speedup_rust_hnsw_vs_python": 126.44662650480723,
+  "speedup_rust_exact_vs_python": 107.45952347436813
+}
