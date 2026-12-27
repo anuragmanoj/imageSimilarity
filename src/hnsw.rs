@@ -4,7 +4,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::rng::SplitMix64;
-use crate::simd::distance_scalar;
+use crate::simd::distance;
 use crate::types::{
     normalize_vector, validate_vector, EmbeddingId, Error, HnswConfig, Metric, SearchResult,
 };
@@ -92,6 +92,8 @@ pub struct HnswIndex {
     neighbors: Vec<Vec<Vec<usize>>>,
     entry_point: Option<usize>,
     max_level: usize,
+    insert_visited: Visited,
+    layer0_in_deg: Vec<usize>,
 }
 
 impl HnswIndex {
@@ -112,6 +114,8 @@ impl HnswIndex {
             neighbors: Vec::new(),
             entry_point: None,
             max_level: 0,
+            insert_visited: Visited::new(0),
+            layer0_in_deg: Vec::new(),
         })
     }
 
@@ -171,12 +175,12 @@ impl HnswIndex {
 
     #[inline]
     fn distance_vec(&self, query: &[f32], node: usize) -> f32 {
-        distance_scalar(self.metric, query, self.vector_at(node))
+        distance(self.metric, query, self.vector_at(node))
     }
 
     #[inline]
     fn distance_nodes(&self, a: usize, b: usize) -> f32 {
-        distance_scalar(self.metric, self.vector_at(a), self.vector_at(b))
+        distance(self.metric, self.vector_at(a), self.vector_at(b))
     }
 
     fn prepare_vector(&self, vector: &[f32]) -> Result<Option<Vec<f32>>, Error> {
@@ -261,16 +265,32 @@ impl HnswIndex {
 
 impl HnswIndex {
     /// Algorithm 4 diversity-preserving neighbor selection with pruned-edge backfill.
+    ///
+    /// When `anchor` is supplied during reverse-edge pruning, equal-distance ties favor
+    /// nodes closest in insertion order so runs of identical vectors stay connected.
     fn select_neighbors_heuristic(
         &self,
         candidates: &[(f32, usize)],
         max_conn: usize,
+        anchor: Option<usize>,
     ) -> Vec<usize> {
         if max_conn == 0 || candidates.is_empty() {
             return Vec::new();
         }
         let mut sorted: Vec<(f32, usize)> = candidates.to_vec();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sorted.sort_by(|a, b| {
+            let ord = a.0.total_cmp(&b.0);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            if let Some(base) = anchor {
+                a.1.abs_diff(base)
+                    .cmp(&b.1.abs_diff(base))
+                    .then_with(|| a.1.cmp(&b.1))
+            } else {
+                a.1.cmp(&b.1)
+            }
+        });
         sorted.dedup_by_key(|item| item.1);
 
         let mut selected: Vec<(f32, usize)> = Vec::with_capacity(max_conn.min(sorted.len()));
@@ -316,6 +336,7 @@ impl HnswIndex {
         self.ids.push(id);
         self.id_to_idx.insert(id, new_node);
         self.neighbors.push(vec![Vec::new(); level + 1]);
+        self.layer0_in_deg.push(0);
 
         let Some(ep) = self.entry_point else {
             self.entry_point = Some(new_node);
@@ -331,7 +352,7 @@ impl HnswIndex {
             }
         }
 
-        let mut visited = Visited::new(self.ids.len());
+        let mut visited = std::mem::replace(&mut self.insert_visited, Visited::new(0));
         let top_connect = level.min(self.max_level);
         for lc in (0..=top_connect).rev() {
             let candidates = self.search_layer(
@@ -346,25 +367,68 @@ impl HnswIndex {
             } else {
                 self.config.m
             };
-            let chosen = self.select_neighbors_heuristic(&candidates, m_max);
+            let chosen = self.select_neighbors_heuristic(&candidates, m_max, Some(new_node));
+            if lc == 0 {
+                for &dst in &chosen {
+                    self.layer0_in_deg[dst] += 1;
+                }
+            }
             self.neighbors[new_node][lc] = chosen.clone();
 
+            let mut retained_incoming = false;
+            let mut first_chosen = None;
             for nb in chosen {
-                let needs_prune = {
+                if first_chosen.is_none() {
+                    first_chosen = Some(nb);
+                }
+                let (added, needs_prune) = {
                     let nb_list = &mut self.neighbors[nb][lc];
-                    if !nb_list.contains(&new_node) {
+                    let added = if !nb_list.contains(&new_node) {
                         nb_list.push(new_node);
-                    }
-                    nb_list.len() > m_max
+                        true
+                    } else {
+                        false
+                    };
+                    (added, nb_list.len() > m_max)
                 };
+                if added && lc == 0 {
+                    self.layer0_in_deg[new_node] += 1;
+                }
                 if needs_prune {
                     let snapshot = self.neighbors[nb][lc].clone();
                     let scored: Vec<(f32, usize)> = snapshot
                         .iter()
                         .map(|&other| (self.distance_nodes(nb, other), other))
                         .collect();
-                    let pruned = self.select_neighbors_heuristic(&scored, m_max);
+                    let mut pruned = self.select_neighbors_heuristic(&scored, m_max, Some(nb));
+                    if lc == 0 {
+                        // Preserve any edge that is a node's sole incoming layer-0 link.
+                        for &other in &snapshot {
+                            if !pruned.contains(&other) {
+                                if self.layer0_in_deg[other] <= 1 {
+                                    pruned.push(other);
+                                } else {
+                                    self.layer0_in_deg[other] -= 1;
+                                }
+                            }
+                        }
+                    }
+                    if pruned.contains(&new_node) {
+                        retained_incoming = true;
+                    }
                     self.neighbors[nb][lc] = pruned;
+                } else {
+                    retained_incoming = true;
+                }
+            }
+            if !retained_incoming {
+                if let Some(nb) = first_chosen {
+                    if !self.neighbors[nb][lc].contains(&new_node) {
+                        self.neighbors[nb][lc].push(new_node);
+                        if lc == 0 {
+                            self.layer0_in_deg[new_node] += 1;
+                        }
+                    }
                 }
             }
 
@@ -372,6 +436,7 @@ impl HnswIndex {
                 curr_ep = closest;
             }
         }
+        self.insert_visited = visited;
 
         if level > self.max_level {
             self.max_level = level;
@@ -398,6 +463,91 @@ impl HnswIndex {
         let normalized = self.prepare_vector(query)?;
         let q = normalized.as_deref().unwrap_or(query);
 
+        self.search_core(q, k, ef_search)
+    }
+
+    /// Computes exact brute-force nearest neighbors over all stored vectors.
+    pub fn exact_search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
+        let normalized = self.prepare_vector(query)?;
+        let q = normalized.as_deref().unwrap_or(query);
+        if self.is_empty() || k == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut all: Vec<SearchResult> = (0..self.ids.len())
+            .map(|node| SearchResult {
+                id: self.ids[node],
+                score: self.distance_vec(q, node),
+            })
+            .collect();
+        all.sort_by(SearchResult::cmp_deterministic);
+        all.truncate(k.min(self.ids.len()));
+        Ok(all)
+    }
+}
+
+/// Runtime query policy overriding index defaults without rebuilding the graph.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchPolicy {
+    /// Optional beam width override; falls back to `config.ef_search` when `None`.
+    pub ef_search: Option<usize>,
+}
+
+impl HnswIndex {
+    /// Updates the default runtime `ef_search` beam width without mutating graph topology.
+    pub fn set_ef_search(&mut self, ef_search: usize) -> Result<(), Error> {
+        self.config = self.config.with_ef_search(ef_search)?;
+        Ok(())
+    }
+
+    /// Searches using a runtime `SearchPolicy`.
+    pub fn search_with_policy(
+        &self,
+        query: &[f32],
+        k: usize,
+        policy: SearchPolicy,
+    ) -> Result<Vec<SearchResult>, Error> {
+        let ef = policy.ef_search.unwrap_or(self.config.ef_search);
+        self.search_with_ef(query, k, ef)
+    }
+
+    /// Pre-normalized cosine fast path avoiding query buffer allocation.
+    ///
+    /// Rejects non-cosine indices, non-unit queries (`|norm_sq - 1.0| > 1e-3`), and invalid inputs.
+    pub fn search_unit(
+        &self,
+        unit_query: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<Vec<SearchResult>, Error> {
+        if self.metric != Metric::Cosine {
+            return Err(Error::InvalidConfig(
+                "search_unit is only supported for cosine metric",
+            ));
+        }
+        if ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        validate_vector(unit_query, self.dim)?;
+        let norm_sq: f64 = unit_query
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum();
+        if norm_sq == 0.0 || !norm_sq.is_finite() {
+            return Err(Error::ZeroNormVector);
+        }
+        if (norm_sq - 1.0).abs() > 1e-3 {
+            return Err(Error::InvalidConfig("query vector must be unit normalized"));
+        }
+        self.search_core(unit_query, k, ef_search)
+    }
+
+    fn search_core(
+        &self,
+        q: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<Vec<SearchResult>, Error> {
         let Some(ep) = self.entry_point else {
             return Ok(Vec::new());
         };
@@ -424,24 +574,5 @@ impl HnswIndex {
         out.sort_by(SearchResult::cmp_deterministic);
         out.truncate(k.min(self.ids.len()));
         Ok(out)
-    }
-
-    /// Computes exact brute-force nearest neighbors over all stored vectors.
-    pub fn exact_search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
-        let normalized = self.prepare_vector(query)?;
-        let q = normalized.as_deref().unwrap_or(query);
-        if self.is_empty() || k == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut all: Vec<SearchResult> = (0..self.ids.len())
-            .map(|node| SearchResult {
-                id: self.ids[node],
-                score: self.distance_vec(q, node),
-            })
-            .collect();
-        all.sort_by(SearchResult::cmp_deterministic);
-        all.truncate(k.min(self.ids.len()));
-        Ok(all)
     }
 }

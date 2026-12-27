@@ -6,7 +6,7 @@ pub mod rng;
 pub mod simd;
 pub mod types;
 
-pub use hnsw::HnswIndex;
+pub use hnsw::{HnswIndex, SearchPolicy};
 pub use rng::{SplitMix64, MAX_LEVEL};
 pub use types::{
     normalize_vector, validate_vector, EmbeddingId, Error, HnswConfig, Metric, SearchResult,
@@ -220,5 +220,88 @@ mod tests {
                 metric
             );
         }
+    }
+
+    #[test]
+    fn hnsw_keeps_identical_vectors_reachable_beyond_m_max0() {
+        let cfg = HnswConfig::new(4, 12, 16, 13).unwrap();
+        let total = cfg.ef_construction * 3 + 4;
+        let mut idx = HnswIndex::new(4, Metric::L2Squared, cfg).unwrap();
+        let v = [1.0_f32, -2.0, 0.5, 3.0];
+        for count in 1..=total {
+            idx.insert(EmbeddingId::new(count as u64).unwrap(), &v)
+                .unwrap();
+            let hits = idx.search_with_ef(&v, count, count).unwrap();
+            let got: Vec<u64> = hits.iter().map(|r| r.id.get()).collect();
+            let expected: Vec<u64> = (1..=(count as u64)).collect();
+            assert_eq!(got, expected, "reachability lost at count={count}");
+        }
+    }
+
+    #[test]
+    fn unrolled8_kernels_match_scalar_across_lengths() {
+        let mut rng = SplitMix64::new(2026);
+        for dim in [1usize, 3, 4, 7, 8, 9, 15, 16, 33, 127, 512] {
+            let a = make_unit_vec(&mut rng, dim);
+            let b = make_unit_vec(&mut rng, dim);
+            let d_dot =
+                (simd::dot_product_scalar(&a, &b) - simd::dot_product_unrolled8(&a, &b)).abs();
+            let d_l2 = (simd::l2_squared_scalar(&a, &b) - simd::l2_squared_unrolled8(&a, &b)).abs();
+            let d_cos = (simd::cosine_distance_unit_scalar(&a, &b)
+                - simd::cosine_distance_unit_unrolled8(&a, &b))
+            .abs();
+            assert!(d_dot < 1e-5, "dim={dim} d_dot={d_dot}");
+            assert!(d_l2 < 1e-5, "dim={dim} d_l2={d_l2}");
+            assert!(d_cos < 1e-5, "dim={dim} d_cos={d_cos}");
+        }
+        assert!(!simd::active_kernel_name().is_empty());
+    }
+
+    #[test]
+    fn runtime_ef_search_policy_and_search_unit_guards() {
+        let cfg = HnswConfig::new(8, 32, 8, 5).unwrap();
+        let mut idx = HnswIndex::new(8, Metric::Cosine, cfg).unwrap();
+        assert!(idx.set_ef_search(0).is_err());
+        idx.set_ef_search(24).unwrap();
+        assert_eq!(idx.config().ef_search, 24);
+
+        let mut rng = SplitMix64::new(77);
+        for id in 1..=30_u64 {
+            let v = make_unit_vec(&mut rng, 8);
+            idx.insert(EmbeddingId::new(id).unwrap(), &v).unwrap();
+        }
+        let q = make_unit_vec(&mut rng, 8);
+        let p_res = idx
+            .search_with_policy(
+                &q,
+                5,
+                SearchPolicy {
+                    ef_search: Some(30),
+                },
+            )
+            .unwrap();
+        let u_res = idx.search_unit(&q, 5, 30).unwrap();
+        let p_ids: Vec<EmbeddingId> = p_res.iter().map(|r| r.id).collect();
+        let u_ids: Vec<EmbeddingId> = u_res.iter().map(|r| r.id).collect();
+        assert_eq!(p_ids, u_ids);
+        for (pr, ur) in p_res.iter().zip(u_res.iter()) {
+            assert!(
+                (pr.score - ur.score).abs() < 1e-5,
+                "score mismatch: {} vs {}",
+                pr.score,
+                ur.score
+            );
+        }
+        assert!(idx.search_unit(&[2.0; 8], 5, 16).is_err());
+        assert_eq!(
+            idx.search_unit(&[0.0; 8], 5, 16),
+            Err(Error::ZeroNormVector)
+        );
+    }
+
+    #[test]
+    fn search_unit_rejects_non_cosine_index() {
+        let idx = HnswIndex::new(4, Metric::L2Squared, HnswConfig::default()).unwrap();
+        assert!(idx.search_unit(&[1.0, 0.0, 0.0, 0.0], 1, 8).is_err());
     }
 }
