@@ -99,8 +99,18 @@ impl<'a> Parser<'a> {
                 Ok(JsonValue::Bool(false))
             }
             Some(b'"') => Ok(JsonValue::String(self.parse_string()?)),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'{') => self.parse_object(depth + 1),
+            Some(b'[') => {
+                if depth >= MAX_DEPTH {
+                    return Err(Error::ParseError("JSON nesting depth exceeded".to_string()));
+                }
+                self.parse_array(depth + 1)
+            }
+            Some(b'{') => {
+                if depth >= MAX_DEPTH {
+                    return Err(Error::ParseError("JSON nesting depth exceeded".to_string()));
+                }
+                self.parse_object(depth + 1)
+            }
             Some(b'-' | b'0'..=b'9') => self.parse_number(),
             Some(ch) => Err(Error::ParseError(format!(
                 "unexpected byte 0x{ch:02x} at byte {}",
@@ -540,8 +550,18 @@ mod tests {
 
     #[test]
     fn rejects_deeply_nested_and_non_finite_json() {
-        let deep = "[".repeat(MAX_DEPTH + 2) + &"]".repeat(MAX_DEPTH + 2);
-        assert!(parse_json(&deep).is_err());
+        let ok_empty = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
+        let ok_pop = "[".repeat(MAX_DEPTH) + "1" + &"]".repeat(MAX_DEPTH);
+        let too_deep_empty = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
+        let too_deep_pop = "[".repeat(MAX_DEPTH + 1) + "1" + &"]".repeat(MAX_DEPTH + 1);
+        let ok_obj = "{\"a\":".repeat(MAX_DEPTH) + "1" + &"}".repeat(MAX_DEPTH);
+        let too_deep_obj = "{\"a\":".repeat(MAX_DEPTH + 1) + "1" + &"}".repeat(MAX_DEPTH + 1);
+        assert!(parse_json(&ok_empty).is_ok());
+        assert!(parse_json(&ok_pop).is_ok());
+        assert!(parse_json(&ok_obj).is_ok());
+        assert!(parse_json(&too_deep_empty).is_err());
+        assert!(parse_json(&too_deep_pop).is_err());
+        assert!(parse_json(&too_deep_obj).is_err());
         assert!(JsonValue::Float(f64::NAN).to_json_string().is_err());
         assert!(JsonValue::Float(f64::INFINITY).to_json_string().is_err());
     }

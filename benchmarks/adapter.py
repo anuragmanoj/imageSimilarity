@@ -30,7 +30,7 @@ class ImageSimilarityClient:
             raise FileNotFoundError(f"Binary not found: {self.binary_path}")
         proc = subprocess.run(
             [str(self.binary_path), "--mode", mode],
-            input=json.dumps(payload),
+            input=json.dumps(payload, allow_nan=False),
             text=True,
             capture_output=True,
             timeout=self.timeout_s,
