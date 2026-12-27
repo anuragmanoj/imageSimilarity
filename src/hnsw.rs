@@ -364,7 +364,7 @@ impl HnswIndex {
             } else {
                 self.config.m
             };
-            let chosen = self.select_neighbors_heuristic(&candidates, m_max, None);
+            let chosen = self.select_neighbors_heuristic(&candidates, m_max, Some(new_node));
             self.neighbors[new_node][lc] = chosen.clone();
 
             let mut retained_incoming = false;
