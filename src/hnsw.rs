@@ -350,12 +350,16 @@ impl HnswIndex {
             self.neighbors[new_node][lc] = chosen.clone();
 
             for nb in chosen {
-                let nb_list = &mut self.neighbors[nb][lc];
-                if !nb_list.contains(&new_node) {
-                    nb_list.push(new_node);
-                }
-                if nb_list.len() > m_max {
-                    let scored: Vec<(f32, usize)> = nb_list
+                let needs_prune = {
+                    let nb_list = &mut self.neighbors[nb][lc];
+                    if !nb_list.contains(&new_node) {
+                        nb_list.push(new_node);
+                    }
+                    nb_list.len() > m_max
+                };
+                if needs_prune {
+                    let snapshot = self.neighbors[nb][lc].clone();
+                    let scored: Vec<(f32, usize)> = snapshot
                         .iter()
                         .map(|&other| (self.distance_nodes(nb, other), other))
                         .collect();
