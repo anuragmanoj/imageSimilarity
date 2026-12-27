@@ -109,6 +109,24 @@ def run_python_baseline(
     }
 
 
+def compute_recall(
+    results: list[list[dict[str, Any]]],
+    truth_sets: list[set[int]],
+) -> float:
+    """Computes deduplicated recall@k and rejects mismatched result counts."""
+    if len(results) != len(truth_sets):
+        raise ValueError(
+            f"result count mismatch: got {len(results)}, expected {len(truth_sets)}"
+        )
+    hits = 0
+    total = 0
+    for approx_list, truth in zip(results, truth_sets):
+        seen_ids = {int(row["id"]) for row in approx_list}
+        hits += len(seen_ids & truth)
+        total += len(truth)
+    return hits / total if total else 1.0
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     params = report["parameters"]
     py = report["python_baseline"]
@@ -144,7 +162,7 @@ def main() -> int:
     parser.add_argument("--n", type=int, default=2000)
     parser.add_argument("--queries", type=int, default=200)
     parser.add_argument("--k", type=int, default=10)
-    parser.add_argument("--metric", default="cosine")
+    parser.add_argument("--metric", choices=["cosine"], default="cosine")
     parser.add_argument("--m", type=int, default=16)
     parser.add_argument("--ef-construction", type=int, default=120)
     parser.add_argument("--ef-search", type=int, default=96)
@@ -156,6 +174,17 @@ def main() -> int:
     parser.add_argument("--binary", type=str, default=None)
     parser.add_argument("--write-results", action="store_true")
     args = parser.parse_args()
+    for name in ("dim", "n", "queries", "k", "clusters", "ef_search"):
+        if getattr(args, name) <= 0:
+            parser.error(f"--{name.replace('_', '-')} must be positive")
+    if args.m < 2:
+        parser.error("--m must be at least 2")
+    if args.ef_construction < args.m:
+        parser.error("--ef-construction must be >= --m")
+    if args.noise_scale < 0.0:
+        parser.error("--noise-scale must be non-negative")
+    if not (0.0 <= args.min_recall <= 1.0):
+        parser.error("--min-recall must be within [0.0, 1.0]")
 
     bin_path = Path(args.binary).resolve() if args.binary else default_binary_path()
     client = ImageSimilarityClient(bin_path)
@@ -198,12 +227,7 @@ def main() -> int:
         "queries": [{"vector": q, "k": args.k} for q in queries],
     }
     rs_query = client.query(query_payload)
-    hits = 0
-    total = 0
-    for approx_list, truth in zip(rs_query["results"], py_truth):
-        hits += sum(1 for row in approx_list if int(row["id"]) in truth)
-        total += len(truth)
-    recall_vs_python = hits / total if total else 1.0
+    recall_vs_python = compute_recall(rs_query["results"], py_truth)
 
     report: dict[str, Any] = {
         "parameters": {
