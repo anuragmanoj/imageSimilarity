@@ -258,3 +258,186 @@ impl HnswIndex {
         out
     }
 }
+
+impl HnswIndex {
+    /// Algorithm 4 diversity-preserving neighbor selection with pruned-edge backfill.
+    fn select_neighbors_heuristic(
+        &self,
+        candidates: &[(f32, usize)],
+        max_conn: usize,
+    ) -> Vec<usize> {
+        if max_conn == 0 || candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut sorted: Vec<(f32, usize)> = candidates.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sorted.dedup_by_key(|item| item.1);
+
+        let mut selected: Vec<(f32, usize)> = Vec::with_capacity(max_conn.min(sorted.len()));
+        let mut discarded: Vec<(f32, usize)> = Vec::new();
+
+        for (dist_e, e) in sorted {
+            if selected.len() >= max_conn {
+                break;
+            }
+            let diverse = selected
+                .iter()
+                .all(|&(_, r)| dist_e < self.distance_nodes(e, r));
+            if diverse {
+                selected.push((dist_e, e));
+            } else {
+                discarded.push((dist_e, e));
+            }
+        }
+
+        for item in discarded {
+            if selected.len() >= max_conn {
+                break;
+            }
+            selected.push(item);
+        }
+
+        selected.into_iter().map(|(_, node)| node).collect()
+    }
+
+    /// Inserts a validated embedding with a unique non-zero `EmbeddingId`.
+    ///
+    /// Returns an error without mutating graph state if validation fails or `id` already exists.
+    pub fn insert(&mut self, id: EmbeddingId, vector: &[f32]) -> Result<(), Error> {
+        if self.id_to_idx.contains_key(&id) {
+            return Err(Error::DuplicateId(id));
+        }
+        let normalized = self.prepare_vector(vector)?;
+        let stored_vec = normalized.as_deref().unwrap_or(vector);
+
+        let level = self.rng.sample_level(self.config.ml);
+        let new_node = self.ids.len();
+        self.vectors.extend_from_slice(stored_vec);
+        self.ids.push(id);
+        self.id_to_idx.insert(id, new_node);
+        self.neighbors.push(vec![Vec::new(); level + 1]);
+
+        let Some(ep) = self.entry_point else {
+            self.entry_point = Some(new_node);
+            self.max_level = level;
+            return Ok(());
+        };
+
+        let mut curr_ep = ep;
+        let query_vec = self.vector_at(new_node).to_vec();
+        if self.max_level > level {
+            for lc in (level + 1..=self.max_level).rev() {
+                curr_ep = self.greedy_search_layer(&query_vec, curr_ep, lc);
+            }
+        }
+
+        let mut visited = Visited::new(self.ids.len());
+        let top_connect = level.min(self.max_level);
+        for lc in (0..=top_connect).rev() {
+            let candidates = self.search_layer(
+                &query_vec,
+                curr_ep,
+                self.config.ef_construction,
+                lc,
+                &mut visited,
+            );
+            let m_max = if lc == 0 {
+                self.config.m_max0
+            } else {
+                self.config.m
+            };
+            let chosen = self.select_neighbors_heuristic(&candidates, m_max);
+            self.neighbors[new_node][lc] = chosen.clone();
+
+            for nb in chosen {
+                let nb_list = &mut self.neighbors[nb][lc];
+                if !nb_list.contains(&new_node) {
+                    nb_list.push(new_node);
+                }
+                if nb_list.len() > m_max {
+                    let scored: Vec<(f32, usize)> = nb_list
+                        .iter()
+                        .map(|&other| (self.distance_nodes(nb, other), other))
+                        .collect();
+                    let pruned = self.select_neighbors_heuristic(&scored, m_max);
+                    self.neighbors[nb][lc] = pruned;
+                }
+            }
+
+            if let Some(&(_, closest)) = candidates.first() {
+                curr_ep = closest;
+            }
+        }
+
+        if level > self.max_level {
+            self.max_level = level;
+            self.entry_point = Some(new_node);
+        }
+        Ok(())
+    }
+
+    /// Searches for the `k` nearest embeddings using the configured `ef_search`.
+    pub fn search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
+        self.search_with_ef(query, k, self.config.ef_search)
+    }
+
+    /// Searches for the `k` nearest embeddings with an explicit runtime `ef_search` beam width.
+    pub fn search_with_ef(
+        &self,
+        query: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<Vec<SearchResult>, Error> {
+        if ef_search == 0 {
+            return Err(Error::InvalidConfig("ef_search must be at least 1"));
+        }
+        let normalized = self.prepare_vector(query)?;
+        let q = normalized.as_deref().unwrap_or(query);
+
+        let Some(ep) = self.entry_point else {
+            return Ok(Vec::new());
+        };
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut curr_ep = ep;
+        for lc in (1..=self.max_level).rev() {
+            curr_ep = self.greedy_search_layer(q, curr_ep, lc);
+        }
+
+        let ef = ef_search.max(k);
+        let mut visited = Visited::new(self.ids.len());
+        let found = self.search_layer(q, curr_ep, ef, 0, &mut visited);
+
+        let mut out: Vec<SearchResult> = found
+            .into_iter()
+            .map(|(score, node)| SearchResult {
+                id: self.ids[node],
+                score,
+            })
+            .collect();
+        out.sort_by(SearchResult::cmp_deterministic);
+        out.truncate(k.min(self.ids.len()));
+        Ok(out)
+    }
+
+    /// Computes exact brute-force nearest neighbors over all stored vectors.
+    pub fn exact_search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>, Error> {
+        let normalized = self.prepare_vector(query)?;
+        let q = normalized.as_deref().unwrap_or(query);
+        if self.is_empty() || k == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut all: Vec<SearchResult> = (0..self.ids.len())
+            .map(|node| SearchResult {
+                id: self.ids[node],
+                score: self.distance_vec(q, node),
+            })
+            .collect();
+        all.sort_by(SearchResult::cmp_deterministic);
+        all.truncate(k.min(self.ids.len()));
+        Ok(all)
+    }
+}
