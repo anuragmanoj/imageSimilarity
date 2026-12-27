@@ -26,21 +26,37 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
+    /// Converts a raw 64-bit integer into a uniform `f64` strictly inside `(0.0, 1.0)`.
+    ///
+    /// Uses 52 bits plus a half-step offset so both endpoints stay exact in IEEE-754 `f64`.
+    #[inline]
+    pub fn raw_to_open01(raw: u64) -> f64 {
+        const SCALE: f64 = 1.0 / ((1u64 << 52) as f64);
+        let bits = raw >> 12;
+        (bits as f64 + 0.5) * SCALE
+    }
+
     /// Returns a uniform `f64` strictly inside `(0.0, 1.0)` so `ln()` stays finite.
     #[inline]
     pub fn next_f64_open01(&mut self) -> f64 {
-        const SCALE: f64 = 1.0 / ((1u64 << 53) as f64);
-        let bits = self.next_u64() >> 11;
-        (bits as f64 + 0.5) * SCALE
+        Self::raw_to_open01(self.next_u64())
     }
 
     /// Samples an HNSW node level using `floor(-ln(u) * ml)`, capped at `MAX_LEVEL`.
     pub fn sample_level(&mut self, ml: f64) -> usize {
-        let u = self.next_f64_open01();
+        Self::level_from_unit(self.next_f64_open01(), ml)
+    }
+
+    /// Converts a unit sample `u` in `(0.0, 1.0)` and multiplier `ml` into a bounded level.
+    #[inline]
+    pub fn level_from_unit(u: f64, ml: f64) -> usize {
         let raw = (-u.ln() * ml).floor();
-        if !raw.is_finite() || raw <= 0.0 {
+        if raw.is_nan() || raw <= 0.0 {
             return 0;
         }
-        (raw as usize).min(MAX_LEVEL)
+        if raw.is_infinite() || raw >= MAX_LEVEL as f64 {
+            return MAX_LEVEL;
+        }
+        raw as usize
     }
 }

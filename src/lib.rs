@@ -122,4 +122,14 @@ mod tests {
         }
         assert!(max_seen >= 1, "expected multi-level sampling");
     }
+
+    #[test]
+    fn splitmix64_open01_endpoints_and_overflow_clamp() {
+        let lo = SplitMix64::raw_to_open01(0);
+        let hi = SplitMix64::raw_to_open01(u64::MAX);
+        assert!(lo > 0.0 && lo < 1.0, "lo={lo}");
+        assert!(hi > 0.0 && hi < 1.0, "hi={hi}");
+        assert_eq!(SplitMix64::level_from_unit(0.2, f64::MAX), MAX_LEVEL);
+        assert_eq!(SplitMix64::level_from_unit(0.5, f64::NAN), 0);
+    }
 }
