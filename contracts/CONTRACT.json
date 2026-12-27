@@ -1,7 +1,7 @@
 {
   "project": "imageSimilarity",
   "version": "1.0.0",
-  "passes": false,
+  "passes": true,
   "verify_cmd": "cargo test --release && python3 benchmarks/bench.py --dim 512 --n 2000 --queries 200 --k 10 --min-recall 0.90",
   "metrics": {
     "min_recall_at_10": 0.9,
@@ -12,32 +12,32 @@
     {
       "id": "domain-validation",
       "description": "Dimension lock, finite check, zero-norm cosine guard, non-zero unique IDs, deterministic SplitMix64",
-      "passes": false
+      "passes": true
     },
     {
       "id": "hnsw-core",
       "description": "Layered HNSW graph, Algorithm 4 heuristic neighbor selection, scalar distance kernels",
-      "passes": false
+      "passes": true
     },
     {
       "id": "arch-kernels-policy",
       "description": "Safe arch-tuned unrolled kernels, pre-normalized cosine fast path, runtime ef_search policy",
-      "passes": false
+      "passes": true
     },
     {
       "id": "cli-json-adapter",
       "description": "Zero-dep JSON codec, index/query/bench CLI modes, Python subprocess adapter",
-      "passes": false
+      "passes": true
     },
     {
       "id": "determinism-edge-tests",
       "description": "Empty index, k=0, k>N, D=1..1536, kernel parity, identical-seed determinism",
-      "passes": false
+      "passes": true
     },
     {
       "id": "benchmark-docs",
       "description": "Reproducible benchmark report with recall@10 >= 0.90, QPS speedup, p95 latency, ADRs, README",
-      "passes": false
+      "passes": true
     }
   ]
 }
