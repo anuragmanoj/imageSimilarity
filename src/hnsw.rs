@@ -72,11 +72,18 @@ impl Visited {
 
     #[inline]
     fn mark(&mut self, node: usize) -> bool {
-        if self.marks[node] == self.epoch {
-            return false;
+        if self.marks.len() <= node {
+            self.marks.resize(node.saturating_add(1), 0);
         }
-        self.marks[node] = self.epoch;
-        true
+        if let Some(slot) = self.marks.get_mut(node) {
+            if *slot == self.epoch {
+                return false;
+            }
+            *slot = self.epoch;
+            true
+        } else {
+            false
+        }
     }
 }
 

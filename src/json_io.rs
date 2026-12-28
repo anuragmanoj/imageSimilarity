@@ -187,7 +187,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, Error> {
-        if self.pos + 4 > self.bytes.len() {
+        if self.bytes.len().saturating_sub(self.pos) < 4 {
             return Err(Error::ParseError("truncated unicode escape".to_string()));
         }
         let slice = &self.bytes[self.pos..self.pos + 4];
