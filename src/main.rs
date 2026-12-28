@@ -19,6 +19,8 @@ const MAX_BENCH_DIM: usize = 65_536;
 const MAX_BENCH_ITEMS: usize = 1_000_000;
 /// Maximum synthetic benchmark query count.
 const MAX_BENCH_QUERIES: usize = 100_000;
+/// Maximum aggregate synthetic benchmark vector memory budget (256 MiB).
+const MAX_BENCH_VECTOR_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() {
     if let Err(err) = run() {
@@ -254,6 +256,31 @@ fn make_unit_vec(rng: &mut SplitMix64, dim: usize) -> Result<Vec<f32>, Error> {
     normalize_vector(&v, dim)
 }
 
+fn validate_bench_bounds(dim: usize, n: usize, q_count: usize) -> Result<(), Error> {
+    if dim > MAX_BENCH_DIM {
+        return Err(Error::InvalidConfig("bench dim exceeds maximum bound"));
+    }
+    if n > MAX_BENCH_ITEMS {
+        return Err(Error::InvalidConfig("bench n exceeds maximum bound"));
+    }
+    if q_count > MAX_BENCH_QUERIES {
+        return Err(Error::InvalidConfig("bench queries exceeds maximum bound"));
+    }
+    let total_bytes = n
+        .checked_add(q_count)
+        .and_then(|total| total.checked_mul(dim))
+        .and_then(|floats| floats.checked_mul(std::mem::size_of::<f32>()))
+        .ok_or(Error::InvalidConfig(
+            "bench allocation size exceeds maximum byte budget",
+        ))?;
+    if total_bytes > MAX_BENCH_VECTOR_BYTES {
+        return Err(Error::InvalidConfig(
+            "bench allocation size exceeds maximum byte budget",
+        ));
+    }
+    Ok(())
+}
+
 fn handle_bench(req: &JsonValue) -> Result<JsonValue, Error> {
     let (dim, metric, cfg) = parse_config(req)?;
     let k = match req.get("k") {
@@ -283,15 +310,7 @@ fn handle_bench(req: &JsonValue) -> Result<JsonValue, Error> {
                 Some(v) => v.as_usize()?,
                 None => 100,
             };
-            if dim > MAX_BENCH_DIM {
-                return Err(Error::InvalidConfig("bench dim exceeds maximum bound"));
-            }
-            if n > MAX_BENCH_ITEMS {
-                return Err(Error::InvalidConfig("bench n exceeds maximum bound"));
-            }
-            if q_count > MAX_BENCH_QUERIES {
-                return Err(Error::InvalidConfig("bench queries exceeds maximum bound"));
-            }
+            validate_bench_bounds(dim, n, q_count)?;
             let data_seed = match req.get("data_seed") {
                 Some(v) => v.as_u64()?,
                 None => 1234,
@@ -413,5 +432,19 @@ mod tests {
         assert_eq!(ok, "hello");
         let err = read_bounded_stdin("hello!".as_bytes(), 5).unwrap_err();
         assert!(matches!(err, Error::ParseError(_)));
+    }
+
+    #[test]
+    fn bench_bounds_reject_aggregate_overflow_and_overbudget_combos() {
+        assert!(validate_bench_bounds(128, 1000, 100).is_ok());
+        // Individually within limits, but 65536 * (1_000_000 + 100_000) * 4 >> 256 MiB.
+        assert!(matches!(
+            validate_bench_bounds(MAX_BENCH_DIM, MAX_BENCH_ITEMS, MAX_BENCH_QUERIES),
+            Err(Error::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            validate_bench_bounds(MAX_BENCH_DIM, 2000, 0),
+            Err(Error::InvalidConfig(_))
+        ));
     }
 }

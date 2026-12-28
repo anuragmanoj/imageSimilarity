@@ -72,18 +72,14 @@ impl Visited {
 
     #[inline]
     fn mark(&mut self, node: usize) -> bool {
-        if self.marks.len() <= node {
-            self.marks.resize(node.saturating_add(1), 0);
+        let Some(slot) = self.marks.get_mut(node) else {
+            return false;
+        };
+        if *slot == self.epoch {
+            return false;
         }
-        if let Some(slot) = self.marks.get_mut(node) {
-            if *slot == self.epoch {
-                return false;
-            }
-            *slot = self.epoch;
-            true
-        } else {
-            false
-        }
+        *slot = self.epoch;
+        true
     }
 }
 
@@ -581,5 +577,20 @@ impl HnswIndex {
         out.sort_by(SearchResult::cmp_deterministic);
         out.truncate(k.min(self.ids.len()));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Visited;
+
+    #[test]
+    fn visited_mark_rejects_out_of_bounds_without_allocating() {
+        let mut visited = Visited::new(4);
+        assert!(visited.mark(0));
+        assert!(!visited.mark(0));
+        assert!(!visited.mark(4));
+        assert!(!visited.mark(usize::MAX));
+        assert_eq!(visited.marks.len(), 4);
     }
 }
