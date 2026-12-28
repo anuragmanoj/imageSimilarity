@@ -27,3 +27,10 @@
 - **Summary:** Sample HNSW levels with a seeded `SplitMix64` PRNG and store graph edges, heaps, and flat vector storage in index-ordered `Vec` structures rather than iterating `HashMap`.
 - **Rationale:** Guarantees identical graph construction and query outputs for any fixed seed and vector sequence.
 - **Alternatives considered:** Default `HashMap` iteration or OS entropy seeding; rejected because results would not be reproducible.
+
+## ADR-005: v0.2 Adversarial Hardening & Bounded Resource Guards
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Bound CLI stdin reads (`64 MiB`) and synthetic benchmark sizes, guard `Visited::mark` against out-of-bounds indexing, clamp negative/out-of-range RNG inputs in `level_from_unit`, and migrate fixed-width distance kernels to `slice::as_chunks` (MSRV `1.88`).
+- **Rationale:** Prevents untrusted CLI payloads from triggering OOM aborts or panics and keeps strict `clippy -D warnings` clean on modern Rust toolchains.
+- **Alternatives considered:** Leaving stdin unbounded or allowing `chunks_exact` warnings; rejected to maintain strict hardening invariants.
