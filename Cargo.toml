@@ -2,7 +2,7 @@
 name = "image-similarity"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.88"
 license = "MIT"
 description = "Zero-dependency HNSW approximate nearest-neighbor search engine for image embeddings"
 

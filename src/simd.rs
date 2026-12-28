@@ -15,9 +15,9 @@ pub fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
     let mut s2 = 0.0_f32;
     let mut s3 = 0.0_f32;
 
-    let mut ac = a.chunks_exact(4);
-    let mut bc = b.chunks_exact(4);
-    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    for (ax, bx) in a_chunks.iter().zip(b_chunks.iter()) {
         s0 += ax[0] * bx[0];
         s1 += ax[1] * bx[1];
         s2 += ax[2] * bx[2];
@@ -25,7 +25,7 @@ pub fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
     }
 
     let mut tail = 0.0_f32;
-    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
         tail += x * y;
     }
     ((s0 + s1) + (s2 + s3)) + tail
@@ -44,9 +44,9 @@ pub fn l2_squared_scalar(a: &[f32], b: &[f32]) -> f32 {
     let mut s2 = 0.0_f32;
     let mut s3 = 0.0_f32;
 
-    let mut ac = a.chunks_exact(4);
-    let mut bc = b.chunks_exact(4);
-    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    for (ax, bx) in a_chunks.iter().zip(b_chunks.iter()) {
         let d0 = ax[0] - bx[0];
         let d1 = ax[1] - bx[1];
         let d2 = ax[2] - bx[2];
@@ -58,7 +58,7 @@ pub fn l2_squared_scalar(a: &[f32], b: &[f32]) -> f32 {
     }
 
     let mut tail = 0.0_f32;
-    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
         let d = x - y;
         tail += d * d;
     }
@@ -121,9 +121,9 @@ pub fn dot_product_unrolled8(a: &[f32], b: &[f32]) -> f32 {
     let mut s6 = 0.0_f32;
     let mut s7 = 0.0_f32;
 
-    let mut ac = a.chunks_exact(8);
-    let mut bc = b.chunks_exact(8);
-    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    for (ax, bx) in a_chunks.iter().zip(b_chunks.iter()) {
         s0 += ax[0] * bx[0];
         s1 += ax[1] * bx[1];
         s2 += ax[2] * bx[2];
@@ -135,7 +135,7 @@ pub fn dot_product_unrolled8(a: &[f32], b: &[f32]) -> f32 {
     }
 
     let mut tail = 0.0_f32;
-    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
         tail += x * y;
     }
     (((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))) + tail
@@ -156,9 +156,9 @@ pub fn l2_squared_unrolled8(a: &[f32], b: &[f32]) -> f32 {
     let mut s6 = 0.0_f32;
     let mut s7 = 0.0_f32;
 
-    let mut ac = a.chunks_exact(8);
-    let mut bc = b.chunks_exact(8);
-    for (ax, bx) in ac.by_ref().zip(bc.by_ref()) {
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    for (ax, bx) in a_chunks.iter().zip(b_chunks.iter()) {
         let d0 = ax[0] - bx[0];
         let d1 = ax[1] - bx[1];
         let d2 = ax[2] - bx[2];
@@ -178,7 +178,7 @@ pub fn l2_squared_unrolled8(a: &[f32], b: &[f32]) -> f32 {
     }
 
     let mut tail = 0.0_f32;
-    for (&x, &y) in ac.remainder().iter().zip(bc.remainder().iter()) {
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
         let d = x - y;
         tail += d * d;
     }

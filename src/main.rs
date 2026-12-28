@@ -11,6 +11,17 @@ use image_similarity::{
     normalize_vector, EmbeddingId, Error, HnswConfig, HnswIndex, Metric, SearchResult, SplitMix64,
 };
 
+/// Maximum accepted stdin payload size (64 MiB) to prevent unbounded allocation DoS.
+const MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum synthetic benchmark vector dimension.
+const MAX_BENCH_DIM: usize = 65_536;
+/// Maximum synthetic benchmark corpus size.
+const MAX_BENCH_ITEMS: usize = 1_000_000;
+/// Maximum synthetic benchmark query count.
+const MAX_BENCH_QUERIES: usize = 100_000;
+/// Maximum aggregate synthetic benchmark vector memory budget (256 MiB).
+const MAX_BENCH_VECTOR_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
     if let Err(err) = run() {
         let msg = JsonValue::Object(vec![(
@@ -38,14 +49,27 @@ fn parse_mode(args: &[String]) -> Result<String, Error> {
     }
 }
 
+fn read_bounded_stdin<R: Read>(reader: R, max_bytes: usize) -> Result<String, Error> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::ParseError(format!("failed reading stdin: {e}")))?;
+    if buf.len() > max_bytes {
+        return Err(Error::ParseError(format!(
+            "stdin payload exceeds maximum size of {max_bytes} bytes"
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| Error::ParseError(format!("stdin payload is not valid UTF-8: {e}")))
+}
+
 fn run() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = parse_mode(&args)?;
 
-    let mut input = String::new();
-    io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| Error::ParseError(format!("failed reading stdin: {e}")))?;
+    let input = read_bounded_stdin(io::stdin(), MAX_STDIN_BYTES)?;
     let req = parse_json(&input)?;
 
     let resp = match mode.as_str() {
@@ -232,6 +256,31 @@ fn make_unit_vec(rng: &mut SplitMix64, dim: usize) -> Result<Vec<f32>, Error> {
     normalize_vector(&v, dim)
 }
 
+fn validate_bench_bounds(dim: usize, n: usize, q_count: usize) -> Result<(), Error> {
+    if dim > MAX_BENCH_DIM {
+        return Err(Error::InvalidConfig("bench dim exceeds maximum bound"));
+    }
+    if n > MAX_BENCH_ITEMS {
+        return Err(Error::InvalidConfig("bench n exceeds maximum bound"));
+    }
+    if q_count > MAX_BENCH_QUERIES {
+        return Err(Error::InvalidConfig("bench queries exceeds maximum bound"));
+    }
+    let total_bytes = n
+        .checked_add(q_count)
+        .and_then(|total| total.checked_mul(dim))
+        .and_then(|floats| floats.checked_mul(std::mem::size_of::<f32>()))
+        .ok_or(Error::InvalidConfig(
+            "bench allocation size exceeds maximum byte budget",
+        ))?;
+    if total_bytes > MAX_BENCH_VECTOR_BYTES {
+        return Err(Error::InvalidConfig(
+            "bench allocation size exceeds maximum byte budget",
+        ));
+    }
+    Ok(())
+}
+
 fn handle_bench(req: &JsonValue) -> Result<JsonValue, Error> {
     let (dim, metric, cfg) = parse_config(req)?;
     let k = match req.get("k") {
@@ -261,6 +310,7 @@ fn handle_bench(req: &JsonValue) -> Result<JsonValue, Error> {
                 Some(v) => v.as_usize()?,
                 None => 100,
             };
+            validate_bench_bounds(dim, n, q_count)?;
             let data_seed = match req.get("data_seed") {
                 Some(v) => v.as_u64()?,
                 None => 1234,
@@ -370,4 +420,31 @@ fn handle_bench(req: &JsonValue) -> Result<JsonValue, Error> {
         ),
         ("exact_qps".to_string(), JsonValue::Float(exact_qps)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_stdin_enforces_byte_limit() {
+        let ok = read_bounded_stdin("hello".as_bytes(), 5).unwrap();
+        assert_eq!(ok, "hello");
+        let err = read_bounded_stdin("hello!".as_bytes(), 5).unwrap_err();
+        assert!(matches!(err, Error::ParseError(_)));
+    }
+
+    #[test]
+    fn bench_bounds_reject_aggregate_overflow_and_overbudget_combos() {
+        assert!(validate_bench_bounds(128, 1000, 100).is_ok());
+        // Individually within limits, but 65536 * (1_000_000 + 100_000) * 4 >> 256 MiB.
+        assert!(matches!(
+            validate_bench_bounds(MAX_BENCH_DIM, MAX_BENCH_ITEMS, MAX_BENCH_QUERIES),
+            Err(Error::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            validate_bench_bounds(MAX_BENCH_DIM, 2000, 0),
+            Err(Error::InvalidConfig(_))
+        ));
+    }
 }

@@ -50,6 +50,12 @@ impl SplitMix64 {
     /// Converts a unit sample `u` in `(0.0, 1.0)` and multiplier `ml` into a bounded level.
     #[inline]
     pub fn level_from_unit(u: f64, ml: f64) -> usize {
+        if !(0.0..1.0).contains(&u) || ml.is_nan() || ml <= 0.0 {
+            return 0;
+        }
+        if u == 0.0 || ml.is_infinite() {
+            return MAX_LEVEL;
+        }
         let raw = (-u.ln() * ml).floor();
         if raw.is_nan() || raw <= 0.0 {
             return 0;
